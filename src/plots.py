@@ -196,3 +196,51 @@ ax.legend(loc="center right", fontsize=9)
 fig.suptitle("The bigger the credential, the smaller the relative post-quantum overhead",
              x=0.01, ha="left", fontsize=12, fontweight="bold")
 save(fig, "fig4_relative_overhead_vs_size.png")
+
+# =====================================================================
+# Figure 5 - same standard, different implementation
+# =====================================================================
+if "ML-KEM-768 (native)" in set(reg.scheme):
+    fig, axes = plt.subplots(1, 2, figsize=(11, 3.8), sharey=True)
+    rows = ["ML-KEM-768", "ML-KEM-1024"]
+    for ax, target, title in zip(axes, ["encrypt_total_ms", "decrypt_total_ms"],
+                                 ["Encryption", "Decryption"]):
+        r = reg[reg.target == target].set_index("scheme")["fixed_cost_ms"]
+        for i, s in enumerate(rows):
+            py, nat = r[s], r[f"{s} (native)"]
+            ax.plot([nat, py], [i, i], color=GRID, lw=3, zorder=1)
+            ax.plot(py, i, "o", ms=10, markerfacecolor=SURFACE, markeredgecolor=COLORS[s],
+                    markeredgewidth=2, zorder=3, label="pure-Python (kyber-py)" if i == 0 else None)
+            ax.plot(nat, i, "o", ms=10, color=COLORS[s], markeredgecolor=SURFACE,
+                    markeredgewidth=1.5, zorder=3, label="native (cryptography)" if i == 0 else None)
+            ax.annotate(f"{py:.2f} ms", (py, i), xytext=(10, 0), textcoords="offset points",
+                        ha="left", va="center", fontsize=9, color=INK)
+            ax.annotate(f"{nat:.3f} ms", (nat, i), xytext=(-10, 0), textcoords="offset points",
+                        ha="right", va="center", fontsize=9, color=INK)
+            ax.annotate(f"{py / nat:.0f}x faster", ((py * nat) ** 0.5, i), xytext=(0, -15),
+                        textcoords="offset points", ha="center", fontsize=9, color=INK_2)
+        base = r["X25519"]
+        ax.axvline(base, color=COLORS["X25519"], lw=2, ls="--", zorder=2)
+        ax.annotate(f"X25519\n{base:.3f} ms", (base, 1.45), xytext=(5, 0),
+                    textcoords="offset points", fontsize=9, color=INK, va="center")
+        ax.set_xscale("log")
+        ax.set_xlim(0.012, 40)
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
+        ax.set_xlabel("Fixed cost (ms, log scale)")
+        ax.set_yticks(range(len(rows)))
+        ax.set_yticklabels(rows)
+        ax.set_ylim(1.7, -0.6)
+        ax.grid(axis="y", visible=False)
+        ax.set_title(title)
+    handles = [plt.Line2D([], [], marker="o", ls="", ms=9, markerfacecolor=SURFACE,
+                          markeredgecolor=INK_2, markeredgewidth=2, label="pure-Python (kyber-py)"),
+               plt.Line2D([], [], marker="o", ls="", ms=9, color=INK_2,
+                          label="native (cryptography)")]
+    fig.legend(handles=handles, loc="lower center", ncol=2, fontsize=9,
+               bbox_to_anchor=(0.5, -0.1))
+    fig.suptitle("With an optimized implementation, ML-KEM is as fast as X25519",
+                 x=0.01, ha="left", fontsize=12, fontweight="bold")
+    fig.text(0.01, -0.17, "Same FIPS 203 standard, same keys and ciphertext sizes; "
+             "only the implementation differs. Fixed cost = median-regression intercept.",
+             fontsize=8.5, color=INK_2)
+    save(fig, "fig5_implementation_comparison.png")

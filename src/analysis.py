@@ -85,9 +85,22 @@ print(f"effect size: fixed costs differ by up to {fixed_gap:.2f} ms, "
 
 # ---------------- Model 3: fixed cost vs lattice dimension ----------------
 print("\n=== Model 3: ML-KEM fixed cost vs lattice dimension ===")
-mlkem = summary[summary.scheme != "X25519"]
+# pure-Python implementation only: mixing implementations would mix two effects
+mlkem = summary[summary.scheme.isin(["ML-KEM-512", "ML-KEM-768", "ML-KEM-1024"])]
 for target in TARGETS:
     t = mlkem[mlkem.target == target]
     m = smf.ols("fixed_cost_ms ~ lattice_dim", data=t).fit()
     print(f"{target}: +{m.params['lattice_dim'] * 256:.3f} ms per +256 dimensions "
           f"(R^2 = {m.rsquared:.3f}, only 3 points -> descriptive only)")
+
+
+# ---------------- Model 4: does the implementation change the conclusion? ----------------
+if "ML-KEM-768 (native)" in set(summary.scheme):
+    print("\n=== Model 4: pure-Python (kyber-py) vs native (cryptography) ML-KEM ===")
+    for target in TARGETS:
+        t = summary[summary.target == target].set_index("scheme")["fixed_cost_ms"]
+        for level in ["768", "1024"]:
+            py, nat = t[f"ML-KEM-{level}"], t[f"ML-KEM-{level} (native)"]
+            print(f"{target} ML-KEM-{level}: pure-Python {py:.3f} ms -> native {nat:.3f} ms "
+                  f"({py / nat:.0f}x faster); native vs X25519 = {nat / t['X25519']:.2f}x")
+

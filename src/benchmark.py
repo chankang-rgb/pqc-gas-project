@@ -9,6 +9,7 @@ import platform
 import pandas as pd
 from kyber_py.ml_kem import ML_KEM_512, ML_KEM_768, ML_KEM_1024
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey, MLKEM1024PrivateKey
 from hybrid import aes_encrypt, aes_decrypt, derive
 
 # ---------------- Experiment settings ----------------
@@ -29,6 +30,18 @@ def make_mlkem(kem):
         return kem.decaps(sk, ct)
     return keygen, encaps, decaps
 
+def make_mlkem_native(key_class):
+    """Same ML-KEM standard, but the optimized native implementation in `cryptography`."""
+    def keygen():
+        sk = key_class.generate()
+        return sk.public_key(), sk
+    def encaps(pk):
+        key, ct = pk.encapsulate()
+        return key, ct
+    def decaps(sk, ct):
+        return sk.decapsulate(ct)
+    return keygen, encaps, decaps
+
 def x25519_keygen():
     sk = X25519PrivateKey.generate()
     return sk.public_key(), sk
@@ -46,7 +59,13 @@ SCHEMES = {
     "ML-KEM-768":  (*make_mlkem(ML_KEM_768),  768),
     "ML-KEM-1024": (*make_mlkem(ML_KEM_1024), 1024),
     "X25519":      (x25519_keygen, x25519_encaps, x25519_decaps, 0),
+    # optimized native implementation (cryptography package; no ML-KEM-512 there)
+    "ML-KEM-768 (native)":  (*make_mlkem_native(MLKEM768PrivateKey),  768),
+    "ML-KEM-1024 (native)": (*make_mlkem_native(MLKEM1024PrivateKey), 1024),
 }
+
+
+PURE_PYTHON = {"ML-KEM-512", "ML-KEM-768", "ML-KEM-1024"}   # kyber-py
 
 
 def ms(t0, t1):
@@ -61,7 +80,7 @@ def run_one(keygen, encaps, decaps, data):
     key2 = decaps(sk, ct);                                      t4 = time.perf_counter_ns()
     out = aes_decrypt(key2, nonce, body, tag);                  t5 = time.perf_counter_ns()
     assert out == data, "decryption failed!"
-    pk_len = len(pk) if isinstance(pk, bytes) else 32
+    pk_len = len(pk) if isinstance(pk, bytes) else len(pk.public_bytes_raw())
     return {
         "keygen_ms": ms(t0, t1),
         "encaps_ms": ms(t1, t2),
@@ -94,7 +113,8 @@ def main():
     for idx, (name, kb) in enumerate(jobs):
         keygen, encaps, decaps, dim = SCHEMES[name]
         r = run_one(keygen, encaps, decaps, datasets[kb])
-        r.update({"scheme": name, "lattice_dim": dim, "data_kb": kb, "run_order": idx})
+        r.update({"scheme": name, "lattice_dim": dim, "data_kb": kb, "run_order": idx,
+                  "implementation": "pure-Python" if name in PURE_PYTHON else "native"})
         rows.append(r)
         if (idx + 1) % 500 == 0:
             print(f"progress: {idx + 1}/{len(jobs)}")
