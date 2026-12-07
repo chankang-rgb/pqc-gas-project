@@ -1,18 +1,21 @@
 # Post-Quantum Key Encapsulation for Decentralized Identity: Computational Overhead and Ethereum Gas Cost of ML-KEM
 
-How much does it cost to make a decentralized identity (DID) system quantum-safe? This project measures the computational overhead of **ML-KEM** (FIPS 203, the NIST post-quantum key-encapsulation standard) for encrypting identity credentials of 10 KB to 1 MB, and models how its larger keys change **Ethereum gas costs** in three realistic DID designs. The classical baseline is **X25519**.
+How much does it cost to make a decentralized identity (DID) system quantum-safe? This project measures the computational overhead of **ML-KEM** (FIPS 203, the NIST post-quantum key-encapsulation standard) for encrypting identity credentials of 10 KB to 1 MB, in both a pure-Python reference implementation and an optimized native implementation, and models how its larger keys change **Ethereum gas costs** in three realistic DID designs. The classical baseline is **X25519**.
+
+**Bottom line: the real cost of going post-quantum is size, not speed.**
 
 ## Key findings
 
-1. **The post-quantum overhead is a fixed cost.** ML-KEM adds 2.4-5.5 ms per encryption (pure-Python implementation), regardless of credential size. The per-megabyte cost of encrypting the credential itself is identical for all schemes (~0.36 ms/MB, AES-256-GCM).
-2. **The fixed cost grows linearly with lattice dimension:** about +1.5 ms (encryption) and +1.8 ms (decryption) per +256 dimensions.
-3. **On-chain cost depends on design, not on the algorithm alone.** Replacing X25519 with ML-KEM raises gas by +85% to +192% when only the key-exchange message goes on-chain, but by **+764% to +1,528%** when the public key is stored in contract storage. The answer to "how much more will fees be?" ranges from about 1% to over 1,500%.
+1. **The post-quantum overhead is a fixed cost.** The key exchange costs the same regardless of credential size, and the per-megabyte cost of encrypting the credential itself is practically identical for all schemes (~0.35-0.38 ms/MB, AES-256-GCM).
+2. **With an optimized implementation, ML-KEM is as fast as X25519.** In pure Python, ML-KEM's fixed cost is 18-39x that of X25519 and grows by ~1.5 ms per +256 lattice dimensions. The same standard in the optimized native `cryptography` library is **57-90x faster** and takes **0.48-0.90x the time of X25519**.
+3. **On-chain cost depends on design, not on the algorithm alone.** ML-KEM keys and ciphertexts are 25-50x larger than X25519's, and Ethereum charges for bytes. Replacing X25519 with ML-KEM raises gas by +85% to +192% when only the key-exchange message goes on-chain, but by **+764% to +1,528%** when the public key is stored in contract storage. The answer to "how much more will fees be?" ranges from about 1% to over 1,500%.
 
 ## Research questions
 
 - **RQ1.** How does ML-KEM's encryption/decryption time scale with credential size, compared with X25519?
 - **RQ2.** How does the overhead change across the three ML-KEM parameter sets (lattice dimension 512 / 768 / 1024)?
-- **RQ3.** By what percentage would Ethereum transaction fees rise if a DID system switched from X25519 to ML-KEM?
+- **RQ3.** Does the conclusion change with an optimized implementation of the same standard?
+- **RQ4.** By what percentage would Ethereum transaction fees rise if a DID system switched from X25519 to ML-KEM?
 
 ## Method
 
@@ -22,23 +25,24 @@ ML-KEM is a key-encapsulation mechanism: it establishes a 32-byte shared secret 
 
 | Step | Post-quantum | Classical baseline |
 |---|---|---|
-| Key exchange | ML-KEM-512 / 768 / 1024 (`kyber-py`) | X25519 + HKDF-SHA256 (`cryptography`) |
+| Key exchange | ML-KEM-512 / 768 / 1024, pure Python (`kyber-py`)<br>ML-KEM-768 / 1024, native (`cryptography`) | X25519 + HKDF-SHA256 (`cryptography`) |
 | Data encryption | AES-256-GCM (`pycryptodome`) | AES-256-GCM (`pycryptodome`) |
 
-Every round trip is checked for correctness: the decrypted credential must equal the original (`src/hybrid.py`, `src/test_hybrid.py`).
+Both ML-KEM implementations follow FIPS 203 and produce keys and ciphertexts of identical size; only their speed differs. (`cryptography` does not offer ML-KEM-512.) Every round trip is checked for correctness: the decrypted credential must equal the original (`src/hybrid.py`, `src/test_hybrid.py`).
 
 ### 2. Benchmark design (`src/benchmark.py`)
 
-- **Design:** 4 schemes x 5 credential sizes (10, 50, 100, 500, 1024 KB) x 200 repetitions = **4,000 measurements**.
+- **Design:** 6 schemes x 5 credential sizes (10, 50, 100, 500, 1024 KB) x 200 repetitions = **6,000 measurements**. All schemes are measured together, in one randomized run, so they share the same machine conditions.
 - **Phases timed separately** with `time.perf_counter_ns()`: key generation, encapsulation, AES encryption, decapsulation, AES decryption.
 - **Randomized run order** (fixed seed 42) and 20 warm-up rounds. A first version measured each condition in one consecutive block. Background activity on the laptop then contaminated whole blocks, producing medians that *decreased* with data size. Randomizing the order spread the noise evenly across conditions and removed the artifact.
 
 ### 3. Statistical analysis (`src/analysis.py`)
 
-- **Outlier check first.** 0.5-1.1% of runs were more than 3x slower than their group median (worst: 116 ms vs. a 5.6 ms median), caused by OS interruptions.
+- **Outlier check first.** 2.2-3.9% of runs were more than 3x slower than their group median (worst: 233 ms vs. a 4 ms median), caused by OS interruptions.
 - **Median (quantile) regression** per scheme: `time = fixed cost + slope x size`. Ordinary least squares (OLS) is reported for comparison only: the rare spikes pulled its estimates around and even produced a *negative* slope for one scheme.
 - **Slope equality test:** an interaction model (`time ~ size x scheme`) tests whether the per-MB cost differs between schemes.
-- **Lattice dimension trend:** fixed cost regressed on dimension (3 points, descriptive only).
+- **Lattice dimension trend:** fixed cost regressed on dimension, pure-Python implementation only (3 points, descriptive only).
+- **Implementation comparison:** ratio of fixed costs, pure-Python vs. native, and native ML-KEM vs. X25519.
 
 ### 4. Gas model (`src/gas_model.py`)
 
@@ -61,26 +65,40 @@ Ethereum charges gas for **bytes and storage, not CPU time**, so gas is computed
 
 ![Latency vs credential size](figures/fig1_latency_vs_size.png)
 
-Median regression estimates (encryption):
+Median regression estimates (encryption, pure-Python ML-KEM):
 
 | Scheme | Fixed cost (ms) [95% CI] | Slope (ms/MB) | Fixed cost vs X25519 |
 |---|---|---|---|
-| ML-KEM-512 | 2.581 [2.577, 2.585] | 0.362 | 17.8x |
-| ML-KEM-768 | 3.974 [3.968, 3.981] | 0.350 | 27.4x |
-| ML-KEM-1024 | 5.596 [5.586, 5.605] | 0.358 | 38.6x |
-| X25519 | 0.145 [0.143, 0.147] | 0.356 | 1x |
+| ML-KEM-512 | 2.641 [2.636, 2.647] | 0.354 | 17.9x |
+| ML-KEM-768 | 4.044 [4.036, 4.053] | 0.384 | 27.3x |
+| ML-KEM-1024 | 5.702 [5.690, 5.713] | 0.375 | 38.6x |
+| X25519 | 0.148 [0.145, 0.151] | 0.366 | 1x |
 
-The slopes are practically identical, as expected, because every scheme encrypts the data with the same AES-GCM. The interaction test gave p = 0.21 for encryption and p = 0.048 for decryption. The decryption result is "significant" only because 4,000 samples can detect a slope difference of **0.01 ms/MB**, about 1/500 of the fixed-cost difference. Statistically detectable, practically irrelevant.
+The slopes are nearly identical, as expected, because every scheme encrypts the data with the same AES-GCM. With 6,000 samples, the interaction test is highly significant (p < 10^-17), yet the largest slope difference is only **0.03 ms/MB**, about 1/200 of the largest fixed-cost difference (5.6 ms). Statistically detectable, practically irrelevant. (In an earlier 4,000-run measurement the same test gave p = 0.21, showing how much "significance" depends on sample size and noise.)
 
-The low R² of the per-scheme fits (< 0.05 for ML-KEM) is itself evidence for the main claim: credential size explains almost none of ML-KEM's cost. For ML-KEM-768, the key exchange costs as much as AES-encrypting roughly 11 MB of data, so for typical credentials (tens to hundreds of KB) the key exchange dominates.
+For pure-Python ML-KEM-768, the key exchange costs as much as AES-encrypting roughly 10 MB of data, so for typical credentials (tens to hundreds of KB) the key exchange dominates.
 
 ### RQ2: Fixed cost grows linearly with lattice dimension
 
 ![Fixed cost vs lattice dimension](figures/fig2_fixed_cost_vs_dimension.png)
 
-Each +256 dimensions (one more module rank, k) adds about **1.5 ms to encryption and 1.8 ms to decryption**. Decapsulation costs more than encapsulation because FIPS 203 decapsulation re-encrypts the message to check the ciphertext (the Fujisaki-Okamoto transform).
+In the pure-Python implementation, each +256 dimensions (one more module rank, k) adds about **1.5 ms to encryption and 1.9 ms to decryption**. Decapsulation costs more than encapsulation because FIPS 203 decapsulation re-encrypts the message to check the ciphertext (the Fujisaki-Okamoto transform).
 
-### RQ3: Gas increase depends on the DID design
+### RQ3: An optimized implementation removes the speed gap
+
+![Implementation comparison](figures/fig5_implementation_comparison.png)
+
+| Fixed cost (ms) | Pure Python | Native | Speed-up | Native vs X25519 |
+|---|---|---|---|---|
+| ML-KEM-768, encryption | 4.044 | 0.070 | 57x | 0.48x |
+| ML-KEM-1024, encryption | 5.702 | 0.078 | 73x | 0.53x |
+| ML-KEM-768, decryption | 5.438 | 0.072 | 75x | 0.79x |
+| ML-KEM-1024, decryption | 7.455 | 0.083 | 90x | 0.90x |
+| X25519 (encryption / decryption) | | 0.148 / 0.092 | | 1x |
+
+The large slowdown seen in RQ1 and RQ2 is a property of the pure-Python implementation, not of ML-KEM. Implemented natively, an ML-KEM key exchange is cheaper than the X25519 key exchange it replaces (ephemeral key generation, Diffie-Hellman and HKDF). The structural finding (fixed key-exchange cost + identical per-MB AES cost) holds for both implementations.
+
+### RQ4: Gas increase depends on the DID design
 
 ![Gas increase by scenario](figures/fig3_gas_increase_by_scenario.png)
 
@@ -102,8 +120,9 @@ In scenario C, the extra gas falls from +6.7-14% at 10 KB to +0.75-1.5% at 100 K
 ## Discussion
 
 - **Design matters more than the algorithm.** The most effective way to limit the gas cost of post-quantum DID is architectural: keep the ML-KEM public key off-chain (e.g. in a DID document on IPFS) and store only its 32-byte hash on-chain. The on-chain footprint would then be the same as for X25519.
-- **The computational overhead is acceptable for identity workflows.** Even in pure Python, ML-KEM-1024 adds under 8 ms per operation. Optimized C implementations are expected to be one to two orders of magnitude faster.
-- **Methodological lessons.** Two early results were artifacts of the analysis, not properties of ML-KEM: non-monotonic medians from blocked run order, and a negative slope from OLS on heavy-tailed timing data. Randomization and median regression fixed both. "Not significant" did not mean "equal", and "significant" did not mean "important"; effect sizes were reported alongside every test.
+- **Speed is not the obstacle; size is.** With an optimized implementation, ML-KEM costs well under 0.1 ms per key exchange, no slower than X25519. What remains is that its keys and ciphertexts are 25-50x larger, which is exactly what drives the gas results. Post-quantum DID design should therefore focus on minimizing on-chain bytes.
+- **Implementation choice can reverse a conclusion.** Measured with the pure-Python reference implementation alone, this study would have concluded that ML-KEM is 18-39x slower than X25519. Benchmarks of cryptographic standards need to state which implementation they measure.
+- **Methodological lessons.** Two early results were artifacts of the analysis, not properties of ML-KEM: non-monotonic medians from blocked run order, and a negative slope from OLS on heavy-tailed timing data. Randomization and median regression fixed both. In the final run, timing outliers rose to 2-4% of runs, but median regression kept the estimates stable. "Not significant" did not mean "equal", and "significant" did not mean "important"; effect sizes were reported alongside every test.
 
 ## Limitations
 
@@ -117,7 +136,7 @@ In scenario C, the extra gas falls from +6.7-14% at 10 KB to +0.75-1.5% at 100 K
 
 **Timing benchmark**
 
-- **Pure-Python implementation.** ML-KEM timings come from `kyber-py`, a pure-Python reference implementation that is not optimized for speed. Absolute timings, and the ML-KEM vs X25519 ratio, are much larger than they would be with an optimized C implementation such as liboqs. The structural finding (a fixed key-encapsulation cost plus an identical per-MB AES cost) is expected to hold, but the absolute numbers should not be generalized.
+- **Two implementations only.** ML-KEM was measured with a pure-Python reference implementation (`kyber-py`) and one optimized native implementation (`cryptography` 50.0.2). Other optimized libraries (e.g. liboqs, hardware-specific builds) may differ, and the native comparison covers ML-KEM-768 and ML-KEM-1024 only, because `cryptography` does not provide ML-KEM-512.
 - **Single machine.** All timings were measured on one laptop (macOS, Apple Silicon). Results on other hardware will differ in absolute terms.
 
 ## Reproduce
@@ -127,7 +146,7 @@ python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 cd src
 python test_hybrid.py   # correctness check
-python benchmark.py     # ~1 min -> data/results.csv
+python benchmark.py     # ~1-2 min -> data/results.csv
 python analysis.py      # -> data/regression_summary.csv
 python gas_model.py     # -> data/gas_results.csv
 python plots.py         # -> figures/*.png
@@ -144,14 +163,14 @@ src/
   benchmark.py     randomized timing experiment
   analysis.py      outlier check, median regression, hypothesis tests
   gas_model.py     Ethereum gas model for three DID scenarios
-  plots.py         figures
+  plots.py         figures (fig1-fig5)
 data/              raw measurements and model outputs (CSV)
 figures/           figures used in this README
 ```
 
 ## Future work
 
-- Re-run the benchmark with an optimized C implementation (liboqs) and compare with the pure-Python results.
+- Compare additional optimized implementations (e.g. liboqs) and hardware platforms.
 - Add a "hash commitment" scenario (only a 32-byte key hash on-chain) to quantify the design recommendation.
 - Extend the gas model to layer-2 rollups and to post-quantum signatures (ML-DSA), which DID systems also need.
 
@@ -163,3 +182,4 @@ figures/           figures used in this README
 - EIP-7825: Transaction gas limit cap. https://eips.ethereum.org/EIPS/eip-7825
 - EIP-2929: Gas cost increases for state access opcodes. https://eips.ethereum.org/EIPS/eip-2929
 - G. Pope, *kyber-py*: pure-Python ML-KEM. https://github.com/GiacomoPope/kyber-py
+- *cryptography* (Python Cryptographic Authority). https://cryptography.io
